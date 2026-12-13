@@ -14,7 +14,7 @@ import { applyGuardrails, applyErrorGuardrail } from "@/lib/guardrails/disclaime
 import { CareSyncAgent } from "@/agents/track-a/careSync";
 
 export const dynamic = "force-dynamic";
-export const maxDuration = 15;
+export const maxDuration = 60;
 
 const agent = new CareSyncAgent();
 

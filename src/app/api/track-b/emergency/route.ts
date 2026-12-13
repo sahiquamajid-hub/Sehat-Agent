@@ -14,7 +14,7 @@ import { applyGuardrails, applyErrorGuardrail } from "@/lib/guardrails/disclaime
 import { executeEmergencyCheck } from "@/agents/track-b/emergencyEscalation";
 
 export const dynamic = "force-dynamic";
-export const maxDuration = 15;
+export const maxDuration = 60;
 
 export async function POST(request: Request) {
   const startTime = Date.now();

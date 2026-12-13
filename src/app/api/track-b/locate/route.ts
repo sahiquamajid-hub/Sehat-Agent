@@ -11,7 +11,7 @@ import { applyGuardrails, applyErrorGuardrail } from "@/lib/guardrails/disclaime
 import { executeGeoLocate } from "@/agents/track-b/geoLocator";
 
 export const dynamic = "force-dynamic";
-export const maxDuration = 15;
+export const maxDuration = 60;
 
 export async function POST(request: Request) {
   const startTime = Date.now();

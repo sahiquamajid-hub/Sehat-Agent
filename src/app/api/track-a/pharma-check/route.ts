@@ -13,7 +13,7 @@ import { applyGuardrails, applyErrorGuardrail } from "@/lib/guardrails/disclaime
 import { PharmaCheckAgent } from "@/agents/track-a/pharmaCheck";
 
 export const dynamic = "force-dynamic";
-export const maxDuration = 15;
+export const maxDuration = 60;
 
 const agent = new PharmaCheckAgent();
 

@@ -24,7 +24,7 @@ import {
 } from "@/agents/track-b/autoBooking";
 
 export const dynamic = "force-dynamic";
-export const maxDuration = 15;
+export const maxDuration = 60;
 
 // ─── Form Data Parser ───────────────────────────────────────────────────────
 

@@ -27,7 +27,7 @@ import { transcribeVoicePayload } from "@/lib/voice/transcriber";
 import { applyGuardrails, applyErrorGuardrail } from "@/lib/guardrails/disclaimer";
 
 export const dynamic = "force-dynamic";
-export const maxDuration = 15;
+export const maxDuration = 60;
 
 const TranscribeRequestSchema = z.object({
   audio_base64: z.string().min(1, "audio_base64 must not be empty"),
