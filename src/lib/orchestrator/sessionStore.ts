@@ -26,6 +26,11 @@ export interface SessionState {
   last_triage_department: string | null;
   last_triage_location_preference: "nearest" | "best" | "balanced" | null;
   last_location: { latitude: number; longitude: number } | null;
+  /**
+   * Set while the hospital finder is waiting for the user to choose between
+   * "best rated" and "nearest". Holds what they originally asked for.
+   */
+  pending_geo_query: { department: string | null; text: string } | null;
   consent_confirmed: boolean;
   created_at: string;
   updated_at: string;
@@ -51,6 +56,7 @@ export function getOrCreateSession(sessionId: string): SessionState {
     last_triage_department: null,
     last_triage_location_preference: null,
     last_location: null,
+    pending_geo_query: null,
     consent_confirmed: false,
     created_at: new Date().toISOString(),
     updated_at: new Date().toISOString(),

@@ -64,6 +64,10 @@ const EMERGENCY_TOKEN_GROUPS: Array<{ canonical: string; tokens: string[][] }> =
   { canonical: "cardiac arrest", tokens: [
     ["cardiac", "arrest"],
   ]},
+  { canonical: "accident", tokens: [
+    ["accident"], ["accidents"], ["accidnt"], ["hadsa"], ["haadsa"], ["hadsay"], ["hadsah"],
+    ["injured"], ["zakhmi"], ["zakhami"],
+  ]},
   { canonical: "explicit emergency request", tokens: [
     ["emergency"],
   ]},
@@ -119,8 +123,17 @@ const FIRST_AID_INSTRUCTIONS: Record<string, string> = {
   "heart attack": "Have the person sit down, stay calm, and rest. Loosen any tight clothing. Stay with them until emergency responders arrive.",
   "choking": "Stay with the person and encourage them to cough. If the obstruction does not clear, wait for emergency responders.",
   "anaphylaxis": "Have the person lie down with legs elevated and keep them calm. Do not give anything to eat or drink. Wait for emergency responders.",
+  "accident": "Call emergency services right away. Do not move an injured person unless they are in immediate danger. If there is bleeding, press firmly on the wound with a clean cloth. Stay with them until help arrives.",
   "cardiac arrest": "Stay with the person. Keep them on a firm, flat surface. Wait for emergency responders to arrive.",
 };
+
+/** Split into words, ignoring punctuation ("accident!" must match "accident"). */
+function splitWords(lower: string): string[] {
+  return lower
+    .replace(/[.,!?;:()"\u061F\u060C]/g, " ")
+    .split(/\s+/)
+    .filter((w) => w.length > 0);
+}
 
 /**
  * Token-based matching helper: returns the canonical names of all
@@ -151,7 +164,7 @@ export async function executeEmergencyCheck(
   province?: string
 ): Promise<EmergencyResult> {
   const lower = text.toLowerCase();
-  const words = new Set(lower.split(/\s+/));
+  const words = new Set(splitWords(lower));
   const emergencyService = resolveEmergencyService(province);
 
   // ── Check for mental health crisis first (takes priority) ──
@@ -210,7 +223,8 @@ export async function executeEmergencyCheck(
       }
     }
 
-    actionsTaken.push("Nearest ER lookup initiated via GeoLocator");
+    // NOTE: the nearest hospitals are looked up by the orchestrator (it has the
+    // user's location) and listed under this banner — no "lookup initiated" line here.
   }
 
   return {
@@ -242,7 +256,7 @@ function resolveEmergencyService(
  * Returns true if either is detected.
  */
 export function detectEmergency(text: string): boolean {
-  const words = new Set(text.toLowerCase().split(/\s+/));
+  const words = new Set(splitWords(text.toLowerCase()));
   return (
     findMatchingCategories(words, EMERGENCY_TOKEN_GROUPS).length > 0 ||
     findMatchingCategories(words, MENTAL_HEALTH_TOKEN_GROUPS).length > 0

@@ -55,8 +55,10 @@ function pickVoice(lang: string): SpeechSynthesisVoice | null {
   const partial = voices.find((v) => v.lang.startsWith(prefix));
   if (partial) return partial;
 
-  // Absolute fallback: first available voice
-  return voices[0] ?? null;
+  // English may fall back to any voice. Non-English (e.g. Urdu) must NOT:
+  // an English voice reading Urdu script is gibberish or silent.
+  if (prefix === "en") return voices[0] ?? null;
+  return null;
 }
 
 // ─── Component ────────────────────────────────────────────────────────────────
@@ -68,6 +70,10 @@ export default function VoiceResponsePlayer({
 }: VoiceResponsePlayerProps) {
   const [state, setState] = useState<PlayerState>("idle");
   const [autoPlayEnabled, setAutoPlayEnabled] = useState(autoPlay);
+  const [voiceMissing, setVoiceMissing] = useState(false);
+  // User's choice of spoken language; null = automatic (Urdu if the device has an Urdu voice)
+  const [chosenLang, setChosenLang] = useState<"en-US" | "ur-PK" | null>(null);
+  const [urduAvailable, setUrduAvailable] = useState<boolean | null>(null);
   const utteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
   const hasSpokenRef = useRef<string>(""); // tracks last spoken text to avoid re-triggering
 
@@ -75,15 +81,35 @@ export default function VoiceResponsePlayer({
   const supported =
     typeof window !== "undefined" && "speechSynthesis" in window;
 
+  // Detect once (and when voices finish loading) whether the device has an Urdu voice
+  useEffect(() => {
+    if (!supported) return;
+    const check = () => {
+      const v = window.speechSynthesis.getVoices();
+      if (v.length) setUrduAvailable(v.some((x) => x.lang.toLowerCase().startsWith("ur")));
+    };
+    check();
+    window.speechSynthesis.addEventListener?.("voiceschanged", check);
+    return () => window.speechSynthesis.removeEventListener?.("voiceschanged", check);
+  }, [supported]);
+
+  const hasBoth = !!(audioResponse?.text_en && audioResponse?.text_ur);
+  const effectiveLang: "en-US" | "ur-PK" =
+    chosenLang ??
+    (hasBoth && urduAvailable === false ? "en-US" : (audioResponse?.language ?? "en-US"));
+  const currentText = hasBoth
+    ? (effectiveLang === "ur-PK" ? audioResponse!.text_ur! : audioResponse!.text_en!)
+    : (audioResponse?.text_to_speak ?? "");
+
   // ── Core speak function ────────────────────────────────────────────────────
   const speak = useCallback(() => {
-    if (!supported || !audioResponse?.text_to_speak) return;
+    if (!supported || !currentText) return;
 
     // Cancel any in-progress utterance
     window.speechSynthesis.cancel();
 
-    const utterance = new SpeechSynthesisUtterance(audioResponse.text_to_speak);
-    utterance.lang = audioResponse.language ?? "en-US";
+    const utterance = new SpeechSynthesisUtterance(currentText);
+    utterance.lang = effectiveLang;
     utterance.rate = 0.95;  // slightly slower for medical context
     utterance.pitch = 1.0;
 
@@ -93,6 +119,9 @@ export default function VoiceResponsePlayer({
       if (voice) utterance.voice = voice;
     };
     assignVoice();
+    // Voices are loaded but none matches a non-English language → tell the user
+    const loaded = window.speechSynthesis.getVoices().length > 0;
+    setVoiceMissing(loaded && !utterance.voice && !utterance.lang.startsWith("en"));
     if (!utterance.voice) {
       // Voices weren't loaded yet — wait for the voiceschanged event
       window.speechSynthesis.onvoiceschanged = () => {
@@ -110,19 +139,19 @@ export default function VoiceResponsePlayer({
     utteranceRef.current = utterance;
     setState("speaking");
     window.speechSynthesis.speak(utterance);
-  }, [audioResponse, supported]);
+  }, [currentText, effectiveLang, supported]);
 
   // ── Auto-play when audioResponse arrives and toggle is on ─────────────────
   useEffect(() => {
     if (
       autoPlayEnabled &&
-      audioResponse?.text_to_speak &&
-      audioResponse.text_to_speak !== hasSpokenRef.current
+      currentText &&
+      currentText !== hasSpokenRef.current
     ) {
-      hasSpokenRef.current = audioResponse.text_to_speak;
+      hasSpokenRef.current = currentText;
       speak();
     }
-  }, [audioResponse, autoPlayEnabled, speak]);
+  }, [currentText, autoPlayEnabled, speak]);
 
   // ── Cleanup on unmount ─────────────────────────────────────────────────────
   useEffect(() => {
@@ -153,7 +182,7 @@ export default function VoiceResponsePlayer({
   }
 
   // Nothing to render if there is no TTS content
-  if (!audioResponse?.text_to_speak) return null;
+  if (!currentText) return null;
 
   // ── Render ─────────────────────────────────────────────────────────────────
   return (
@@ -188,9 +217,44 @@ export default function VoiceResponsePlayer({
       </div>
 
       {/* Spoken text preview */}
-      <p className="text-sm text-gray-600 leading-relaxed mb-3 border-l-2 border-indigo-300 pl-3 italic">
-        {audioResponse.text_to_speak}
+      <p
+        dir={effectiveLang === "ur-PK" ? "rtl" : "ltr"}
+        className="text-sm text-gray-600 leading-relaxed mb-3 border-l-2 border-indigo-300 pl-3 italic"
+      >
+        {currentText}
       </p>
+
+      {hasBoth && (
+        <div className="mb-3 flex items-center gap-2 text-xs">
+          <span className="text-indigo-500">Listen in:</span>
+          {(["ur-PK", "en-US"] as const).map((l) => (
+            <button
+              key={l}
+              type="button"
+              onClick={() => {
+                window.speechSynthesis?.cancel();
+                setChosenLang(l);
+                setState("idle");
+              }}
+              className={
+                "px-2.5 py-1 rounded-full border transition-colors " +
+                (effectiveLang === l
+                  ? "bg-indigo-600 text-white border-indigo-600"
+                  : "bg-white text-indigo-600 border-indigo-200 hover:bg-indigo-50")
+              }
+            >
+              {l === "ur-PK" ? "اردو" : "English"}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {voiceMissing && (
+        <p className="mb-3 text-xs text-amber-600">
+          Is device mein Urdu awaaz (voice) install nahi hai. Phone/PC ki Settings → Text-to-speech
+          (ya Language) mein Urdu voice add karein, ya Android Chrome use karein.
+        </p>
+      )}
 
       {/* Control buttons */}
       <div className="flex items-center gap-2">
@@ -244,7 +308,7 @@ export default function VoiceResponsePlayer({
 
         {/* Language badge */}
         <span className="ml-auto text-xs text-indigo-400 font-mono">
-          {audioResponse.language}
+          {effectiveLang}
         </span>
       </div>
 

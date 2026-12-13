@@ -53,6 +53,30 @@ export interface VisionAnalysisResult {
 
 const GEMINI_VISION_MODEL = "gemini-3.6-flash";
 
+/** One Gemini call may take at most this long (a hung connection used to wait ~5 minutes). */
+const PER_CALL_TIMEOUT_MS = Number(process.env.GEMINI_VISION_TIMEOUT_MS) || 50_000;
+/** Stop starting new attempts after this much total time. */
+const TOTAL_BUDGET_MS = Number(process.env.GEMINI_VISION_BUDGET_MS) || 100_000;
+
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error("timeout after " + ms + "ms")), ms);
+    p.then(
+      (v) => { clearTimeout(t); resolve(v); },
+      (e) => { clearTimeout(t); reject(e); },
+    );
+  });
+}
+
+/** Backup Gemini models, from the optional GEMINI_VISION_FALLBACK_MODELS env var. */
+function getFallbackModels(): string[] {
+  const raw = process.env.GEMINI_VISION_FALLBACK_MODELS ?? "gemini-3.5-flash-lite";
+  return raw
+    .split(",")
+    .map((x) => x.trim())
+    .filter((x) => x.length > 0 && x !== GEMINI_VISION_MODEL);
+}
+
 // ─── Lazy Gemini Client ─────────────────────────────────────────────────────
 
 let _gemini: GoogleGenAI | null | undefined;
@@ -124,54 +148,80 @@ export async function analyzeImageWithVision(
   } = request;
 
   // ── Gemini path (preferred) ──
+  // Retries temporary overload (503) on the main model, then tries backup
+  // models (same API key). Order: GEMINI_VISION_MODEL, then the list in
+  // GEMINI_VISION_FALLBACK_MODELS (comma separated, optional .env setting).
   const gemini = getGeminiClient();
   if (gemini) {
-    try {
-      const config: Record<string, unknown> = {
-        systemInstruction: systemPrompt,
-        temperature: 0.2,
-        maxOutputTokens: 4096,
-      };
+    const models = [GEMINI_VISION_MODEL].concat(getFallbackModels());
+    const startedAt = Date.now();
 
-      if (jsonResponse) {
-        config.responseMimeType = "application/json";
-        if (responseSchema) {
-          config.responseSchema = responseSchema;
+    for (let m = 0; m < models.length; m++) {
+      const model = models[m];
+      // Retry only the main model: overload is usually gone within seconds.
+      const attempts = m === 0 ? 2 : 1;
+
+      for (let attempt = 1; attempt <= attempts; attempt++) {
+        if (Date.now() - startedAt > TOTAL_BUDGET_MS) {
+          logger.warn("[VisionClient] Time budget used up — giving up on Gemini", { requestId });
+          m = models.length; // leave the outer loop too
+          break;
+        }
+        try {
+          const config: Record<string, unknown> = {
+            systemInstruction: systemPrompt,
+            temperature: 0.2,
+            maxOutputTokens: 4096,
+          };
+          if (jsonResponse) {
+            config.responseMimeType = "application/json";
+            if (responseSchema) config.responseSchema = responseSchema;
+          }
+
+          const completion = await withTimeout(gemini.models.generateContent({
+            model,
+            contents: [
+              {
+                role: "user",
+                parts: [
+                  { text: userPrompt },
+                  { inlineData: { data: imageBase64, mimeType } },
+                ],
+              },
+            ],
+            config,
+          }), PER_CALL_TIMEOUT_MS);
+
+          const text = completion.text?.trim() ?? "";
+          if (text) {
+            logger.info("[VisionClient] Gemini vision analysis complete", {
+              requestId,
+              chars: text.length,
+              model,
+              attempt,
+            });
+            return { text, source: "gemini" };
+          }
+          logger.warn("[VisionClient] Empty Gemini vision response", { requestId, model });
+          break; // empty answer: move on to the next model
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : String(error);
+          const temporary = /503|UNAVAILABLE|overloaded|high demand|timeout|ECONNRESET|fetch failed/i.test(msg);
+          logger.warn("[VisionClient] Gemini vision failed", {
+            requestId,
+            model,
+            attempt,
+            error: msg.slice(0, 300),
+          });
+          if (temporary && attempt < attempts) {
+            await new Promise((r) => setTimeout(r, attempt * 1500));
+            continue;
+          }
+          break; // quota, bad model name, or retries used up: next model
         }
       }
-
-      const completion = await gemini.models.generateContent({
-        model: GEMINI_VISION_MODEL,
-        contents: [
-          {
-            role: "user",
-            parts: [
-              { text: userPrompt },
-              { inlineData: { data: imageBase64, mimeType } },
-            ],
-          },
-        ],
-        config,
-      });
-
-      const text = completion.text?.trim() ?? "";
-      if (text) {
-        logger.info("[VisionClient] Gemini vision analysis complete", {
-          requestId,
-          chars: text.length,
-        });
-        return { text, source: "gemini" };
-      }
-
-      logger.warn("[VisionClient] Empty Gemini vision response — trying OpenAI", {
-        requestId,
-      });
-    } catch (error) {
-      logger.warn("[VisionClient] Gemini vision failed — trying OpenAI", {
-        requestId,
-        error: error instanceof Error ? error.message : String(error),
-      });
     }
+    logger.warn("[VisionClient] All Gemini models failed — trying OpenAI", { requestId });
   } else {
     logger.debug("[VisionClient] GEMINI_2_KEY not set — trying OpenAI", {
       requestId,

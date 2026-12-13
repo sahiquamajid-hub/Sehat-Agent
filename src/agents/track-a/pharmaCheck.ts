@@ -165,6 +165,8 @@ export class PharmaCheckAgent {
           authenticity_status: "COULD NOT BE VERIFIED",
           scanned_item: "Invalid document",
           recommended_action: "Please upload a valid medicine packaging image.",
+          summary_ur: visionResult.summary_ur,
+          summary_en: visionResult.summary_en,
         }),
       };
     }
@@ -241,6 +243,8 @@ export class PharmaCheckAgent {
         brand_name: visionResult.brand_name,
         generic_name: visionResult.generic_name,
         strength: visionResult.strength,
+        summary_ur: visionResult.summary_ur,
+        summary_en: visionResult.summary_en,
       }),
     };
   }

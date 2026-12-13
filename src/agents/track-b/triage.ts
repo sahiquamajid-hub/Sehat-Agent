@@ -139,6 +139,7 @@ const HIGH_URGENCY_SYMPTOMS = new Set([
 const NEAREST_KEYWORDS = new Set([
   "nearest", "closest", "qareeb", "nazdeek", "emergency",
   "turant", "abhi", "urgent", "immediate", "jaldi",
+  "qareebi", "nazdik", "nazdiki",
 ]);
 
 /** Keywords suggesting the patient wants the best-rated facility */
@@ -223,7 +224,10 @@ export async function executeTriage(
   // Safety override: if the emergency check flagged this as a genuine emergency,
   // always force "nearest" regardless of what keyword detection says.
   const detectedPreference = detectLocationPreference(text);
-  const suggested_location_preference = isEmergency ? "nearest" as const : detectedPreference;
+  // Heart-related (Cardiology) and HIGH-urgency cases are time-critical too:
+  // the patient needs the closest facility, not the best-rated one.
+  const forceNearest = isEmergency || isHighUrgency || matchedDept === "Cardiology";
+  const suggested_location_preference = forceNearest ? "nearest" as const : detectedPreference;
 
   return {
     department: matchedDept,

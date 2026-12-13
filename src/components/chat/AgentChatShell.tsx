@@ -36,10 +36,21 @@ import { UI_STRINGS } from "@/lib/i18n/translations";
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
+interface FilePayload {
+  base64: string;
+  name: string;
+  mimeType: string;
+}
+
+/** Key used to carry an uploaded file from the orchestrator screen to the agent screen. */
+const PENDING_UPLOAD_KEY = "sehat_pending_upload";
+
 interface Turn {
   type: "user" | "response";
   text?: string;
   fileName?: string;
+  /** Short-lived status bubble (e.g. "Getting your location…") — removed on retry. */
+  transient?: boolean;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   response?: any;
 }
@@ -73,6 +84,10 @@ export default function AgentChatShell({ agent }: { agent: AgentConfig }) {
   } | null>(null);
   const [showMic, setShowMic] = useState(false);
   const [locationError, setLocationError] = useState<string | null>(null);
+  // File chosen but not sent yet — the user can add a message first (like WhatsApp).
+  const [pendingFile, setPendingFile] = useState<FilePayload | null>(null);
+  // A message that needs the user's location: re-sent automatically once it arrives.
+  const retryRef = useRef<{ text: string } | null>(null);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const Icon = agent.icon;
@@ -95,7 +110,26 @@ export default function AgentChatShell({ agent }: { agent: AgentConfig }) {
     const prefill = searchParams.get("prefill");
     if (prefill && !prefillSentRef.current) {
       prefillSentRef.current = true;
-      handleSend(prefill);
+      // A file picked on the orchestrator screen travels with the user to this agent.
+      let stash: (FilePayload & { text?: string }) | null = null;
+      try {
+        const raw = sessionStorage.getItem(PENDING_UPLOAD_KEY);
+        if (raw) {
+          stash = JSON.parse(raw);
+          sessionStorage.removeItem(PENDING_UPLOAD_KEY);
+        }
+      } catch {
+        stash = null;
+      }
+      if (stash && stash.base64 && agent.acceptsUpload) {
+        handleSend(stash.text || prefill, {
+          base64: stash.base64,
+          name: stash.name,
+          mimeType: stash.mimeType,
+        });
+      } else {
+        handleSend(prefill);
+      }
       // Clear the query param so refreshing the page doesn't re-send it.
       router.replace(`/agent/${agent.id}`);
     }
@@ -105,12 +139,19 @@ export default function AgentChatShell({ agent }: { agent: AgentConfig }) {
   // ── Send message ──
   async function handleSend(
     text: string,
-    file?: { base64: string; name: string; mimeType: string }
+    file?: { base64: string; name: string; mimeType: string },
+    isRetry = false
   ) {
     if (!text.trim() && !file) return;
 
-    setTurns((t) => [...t, { type: "user", text, fileName: file?.name }]);
+    if (isRetry) {
+      // Silent re-send (after the location arrived): no second user bubble.
+      setTurns((t) => t.filter((x) => !x.transient));
+    } else {
+      setTurns((t) => [...t, { type: "user", text, fileName: file?.name }]);
+    }
     setInputText("");
+    setPendingFile(null);
     setShowMic(false);
     setIsLoading(true);
 
@@ -139,6 +180,9 @@ export default function AgentChatShell({ agent }: { agent: AgentConfig }) {
               // Lets the Orchestrator skip classification when the user
               // tapped a specific tile instead of typing free text.
               agent_hint: agent.id,
+              // The file itself stays in the browser; the server only needs
+              // to know one is attached so it can pick the right agent.
+              has_file: !!file,
             };
 
       const res = await fetch(endpoint, {
@@ -148,10 +192,66 @@ export default function AgentChatShell({ agent }: { agent: AgentConfig }) {
       });
       const data = await res.json();
 
+      // The message needs the user's location, which has not arrived yet
+      // (typical right after navigating here): wait for it, then re-send.
+      const errCode = data?.error?.code ?? data?.error_code;
+      if (errCode === "LOCATION_REQUIRED" && !coords) {
+        retryRef.current = { text };
+        setTurns((t) => [
+          ...t.filter((x) => !x.transient),
+          {
+            type: "response",
+            transient: true,
+            response: {
+              status: "success",
+              agent_source: "orchestrator",
+              result: { summary_text: "Getting your location…" },
+            },
+          },
+        ]);
+        setIsLoading(false);
+        requestLocation();
+        setTimeout(() => {
+          if (retryRef.current) {
+            // Location never arrived — show the original message so the user knows what to do.
+            retryRef.current = null;
+            setTurns((t) => [...t.filter((x) => !x.transient), { type: "response", response: data }]);
+          }
+        }, 12000);
+        return;
+      }
+
+      // Emergency answered without hospitals because we had no location:
+      // keep the banner on screen, fetch the location and re-send quietly.
+      if (
+        data?.agent_source === "emergency-escalation" &&
+        data?.result?.location_missing &&
+        !coords
+      ) {
+        retryRef.current = { text };
+        requestLocation();
+      }
+
       // Orchestrator navigation instruction — show a brief transitional
       // bubble, then route to the target agent's screen with the original
       // message carried over as ?prefill (auto-sent on arrival below).
       if (data?.result?.action === "navigate" && data.result.target_agent_id) {
+        // Carry an attached file to the next screen (it is sent there with the message).
+        if (file) {
+          try {
+            sessionStorage.setItem(
+              PENDING_UPLOAD_KEY,
+              JSON.stringify({
+                base64: file.base64,
+                name: file.name,
+                mimeType: file.mimeType,
+                text: data.result.carry_text,
+              })
+            );
+          } catch {
+            // Storage full/blocked — the user will have to attach it again there.
+          }
+        }
         setTurns((t) => [
           ...t,
           {
@@ -174,6 +274,12 @@ export default function AgentChatShell({ agent }: { agent: AgentConfig }) {
         return;
       }
 
+      // The orchestrator could not tell which agent should get the file and asked:
+      // keep the file so the user's answer (1 / 2 / 3) is sent together with it.
+      if (file && data?.result?.needs_file_choice) {
+        setPendingFile(file);
+      }
+
       setTurns((t) => [...t, { type: "response", response: data }]);
     } catch {
       setTurns((t) => [
@@ -189,6 +295,22 @@ export default function AgentChatShell({ agent }: { agent: AgentConfig }) {
     } finally {
       setIsLoading(false);
     }
+  }
+
+  // ── Re-send a waiting message as soon as the location is available ──
+  useEffect(() => {
+    if (coords && retryRef.current) {
+      const waiting = retryRef.current;
+      retryRef.current = null;
+      handleSend(waiting.text, undefined, true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [coords]);
+
+  // ── Send what is typed (plus the attached file, if any) ──
+  function sendCurrent() {
+    const f = pendingFile ?? undefined;
+    handleSend(inputText || (f ? `Sent ${f.name}` : ""), f);
   }
 
   // ── Geolocation error — shared by requestLocation and the auto-fire effect ──
@@ -469,21 +591,47 @@ export default function AgentChatShell({ agent }: { agent: AgentConfig }) {
         onDecline={locationConsent.onDecline}
       />
 
+      {/* ── Attached file chip — add a message, then press send ── */}
+      {pendingFile && (
+        <div className="flex-none bg-white border-t border-brand-g16 px-3 pt-2 flex items-center gap-2 text-xs text-brand-forest">
+          {pendingFile.mimeType.startsWith("image/") && (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={`data:${pendingFile.mimeType};base64,${pendingFile.base64}`}
+              alt=""
+              className="w-10 h-10 rounded object-cover"
+            />
+          )}
+          <span className="flex-1 min-w-0 truncate">📎 {pendingFile.name} — add a message, then press send</span>
+          <button
+            onClick={() => setPendingFile(null)}
+            aria-label="Remove file"
+            className="min-w-[32px] min-h-[32px] flex items-center justify-center text-base"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
       {/* ── Sticky bottom input bar ── */}
       <div
         className="flex-none bg-white border-t border-brand-g16 px-3 pt-2 flex items-center gap-2"
         style={{ paddingBottom: "calc(env(safe-area-inset-bottom) + 8px)" }}
       >
         {agent.acceptsUpload && (
-          <ChatFileUpload
-            onFile={(f) => handleSend(inputText || `Sent ${f.name}`, f)}
-          />
+          <ChatFileUpload onFile={(f) => setPendingFile(f)} />
         )}
         <input
           value={inputText}
           onChange={(e) => setInputText(e.target.value)}
-          onKeyDown={(e) => e.key === "Enter" && handleSend(inputText)}
-          placeholder={lang === "ur" && agent.placeholderUr ? agent.placeholderUr : agent.placeholder}
+          onKeyDown={(e) => e.key === "Enter" && sendCurrent()}
+          placeholder={
+            pendingFile
+              ? "Add a message about this file…"
+              : lang === "ur" && agent.placeholderUr
+              ? agent.placeholderUr
+              : agent.placeholder
+          }
           dir={lang === "ur" ? "rtl" : "ltr"}
           className="flex-1 min-w-0 border border-brand-g24 rounded-full px-4 min-h-[44px] text-sm"
         />
@@ -507,7 +655,7 @@ export default function AgentChatShell({ agent }: { agent: AgentConfig }) {
         </button>
         {/* Send button */}
         <button
-          onClick={() => handleSend(inputText)}
+          onClick={() => sendCurrent()}
           disabled={isLoading}
           aria-label="Send"
           className="text-white rounded-full min-w-[44px] min-h-[44px] flex items-center justify-center disabled:opacity-50"

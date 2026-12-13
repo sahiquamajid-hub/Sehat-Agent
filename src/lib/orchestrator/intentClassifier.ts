@@ -60,6 +60,7 @@ const INTENT_KEYWORDS: Record<
   ],
   lab_report: [
     "lab report", "test result", "blood test", "cbc", "lft",
+    "report", "reports",
   ],
   prescription: [
     "prescription", "nuskha", "doctor wrote", "medicines prescribed",

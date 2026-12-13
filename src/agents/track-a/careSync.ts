@@ -154,9 +154,9 @@ export class CareSyncAgent {
       if (visionResult) return visionResult;
     }
 
-    // ── No image or Vision failed — return unreadable error ──
+    // ── Vision failed: say so honestly (do NOT claim the parchi is unreadable) ──
     logger.warn("[CareSync] No image or vision analysis failed", { requestId });
-    return buildUnreadableResult();
+    return imageBase64 ? buildUnavailableResult() : buildUnreadableResult();
   }
 
   // ── Vision AI Analysis ────────────────────────────────────────────
@@ -426,6 +426,34 @@ function normalizeFrequency(raw: string | null | undefined): string | null {
   if (abbrMap[lower]) return abbrMap[lower];
 
   return lower;
+}
+
+/** The AI service did not answer (overload / timeout) - not the image's fault. */
+function buildUnavailableResult(): CareSyncResult {
+  const summaryEn =
+    "The AI service is temporarily busy, so your prescription could not be analysed. Please try again in a minute.";
+  const summaryUr =
+    "اے آئی سروس اس وقت مصروف ہے، اس لیے نسخہ پڑھا نہیں جا سکا۔ براہ کرم ایک منٹ بعد دوبارہ کوشش کریں۔";
+
+  return {
+    medicines: [],
+    doctor_info: null,
+    reminders: [],
+    raw_extracted_text: "",
+    prescription_id: null,
+    is_valid_medical_doc: false,
+    has_high_risk_flag: false,
+    summary_en: summaryEn,
+    summary_ur: summaryUr,
+    confidence: 0,
+    audio_response: buildCareAudioResponse({
+      medicines: [],
+      doctor_info: null,
+      prescription_id: null,
+      summary_en: summaryEn,
+      summary_ur: summaryUr,
+    }),
+  };
 }
 
 /** Build a result indicating the prescription could not be read. */

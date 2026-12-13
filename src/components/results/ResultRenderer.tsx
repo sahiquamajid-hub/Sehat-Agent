@@ -53,7 +53,16 @@ export default function ResultRenderer({ response }: { response: any }) {
 
   switch (source) {
     case "emergency-escalation":
-      content = <EmergencyBanner result={result} />;
+      // The orchestrator attaches the nearest hospitals (when it knew the
+      // user's location) — list them right under the emergency banner.
+      content = (
+        <>
+          <EmergencyBanner result={result} />
+          {result?.nearest_hospitals?.facilities && (
+            <HospitalListCard result={result.nearest_hospitals} />
+          )}
+        </>
+      );
       break;
 
     case "triage":
