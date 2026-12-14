@@ -291,6 +291,13 @@ export class PharmaCheckAgent {
     drapNo: string | null,
     requestId: string,
   ): Promise<DrugInfo | null> {
+    // Built-in sample registry first: works even if the database is slow/offline.
+    const sample = lookupSampleRegistry(barcode, drapNo);
+    if (sample) {
+      logger.debug(`[PharmaCheck] Sample registry match: ${sample.drug_name}`, { requestId });
+      return sample;
+    }
+
     if (!(await isDbAvailable())) {
       logger.warn(
         "[PharmaCheck] DB unavailable — skipping drug registry lookup",
@@ -550,6 +557,65 @@ function buildVisionFailedResult(): PharmaCheckResult {
       recommended_action: "Please try again later.",
     }),
   };
+}
+
+// ─── Built-in sample registry ───────────────────────────────────────────
+// A small DRAP-style SAMPLE registry (not the live DRAP database), used for
+// demos and as a fallback when the database cannot be reached.
+
+interface SampleDrug {
+  info: DrugInfo;
+  barcodes: string[];
+}
+
+const SAMPLE_REGISTRY: SampleDrug[] = [
+  {
+    info: {
+      drug_name: "Norvasc (Amlodipine Besylate) 5mg",
+      registration_no: "118281",
+      manufacturer: "AGP Limited",
+      batch_number: "H6013",
+      expiry_date: "10-2027",
+      category: "Cardiovascular",
+      is_active: true,
+    },
+    barcodes: ["08961101542610"],
+  },
+  {
+    info: {
+      drug_name: "Empaa-M (Empagliflozin / Metformin HCl) 12.5mg/500mg",
+      registration_no: "096190",
+      manufacturer: "Weather Folds Pharmaceuticals (marketed by Horizon Pharmaceuticals)",
+      batch_number: "034",
+      expiry_date: "07-2028",
+      category: "Antidiabetic",
+      is_active: true,
+    },
+    barcodes: ["08964001849025"],
+  },
+];
+
+function normalizeDigits(value: string | null | undefined): string {
+  if (!value) return "";
+  return value.replace(/[^0-9]/g, "").replace(/^0+/, "");
+}
+
+function lookupSampleRegistry(
+  barcode: string | null,
+  drapNo: string | null,
+): DrugInfo | null {
+  const b = normalizeDigits(barcode);
+  const r = normalizeDigits(drapNo);
+  for (let i = 0; i < SAMPLE_REGISTRY.length; i++) {
+    const entry = SAMPLE_REGISTRY[i];
+    if (r && normalizeDigits(entry.info.registration_no) === r) return entry.info;
+    if (b) {
+      for (let j = 0; j < entry.barcodes.length; j++) {
+        if (normalizeDigits(entry.barcodes[j]) === b) return entry.info;
+      }
+    }
+  }
+  return null;
 }
 
 // ─── Helpers ────────────────────────────────────────────────────────────
